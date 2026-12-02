@@ -16,14 +16,15 @@
 
 ## 安装
 
-前置条件：本机装了 OpenCode CLI，且 `opencode -v` 能输出版本号。
+前置条件：本机装了 OpenCode CLI，`opencode -v` 能输出版本号，且**不低于 2.4.3**。
 
 ```sh
-# v2（推荐）
 npm i -g @opencode/cli
-# v1
-npm i -g opencode-ai
 ```
+
+本扩展只说 OpenCode 的 **v2 serve 协议**（`/api/...`），v1 的兼容层已经整体删除：
+v1 的 CLI 不再支持，装旧版会被启动期直接拒绝并指名版本号，而不是带着半套协议跑到
+半路才报一个看不懂的错误。
 
 然后装扩展：
 
@@ -64,7 +65,7 @@ npm install
 omp install .
 
 # 单次试用，不落盘
-omp -e ./src/index.ts -p --model opencode-zen-cli/oc-space-bunny-free "你好"
+omp -e ./src/index.ts -p --model opencode-zen-cli/oc-big-pickle "你好"
 ```
 
 `omp install .` 是**链接而非拷贝**：改 `src/` 下的代码下次启动就生效。代价是删掉或移动
@@ -86,13 +87,14 @@ opencode-zen-cli 已就绪 · 10 个免费模型 · http://127.0.0.1:41980/v1
 ### 选模型
 
 会话里用 `/model` 选择，provider 名是 `opencode-zen-cli`，模型 id 一律带 `oc-` 前缀
-（如 `oc-big-pickle`、`oc-space-bunny-free`）。
+（如 `oc-big-pickle`、`oc-seaglass-alpha-free`）。清单随上游目录变化，以 `/model` 或
+`omp models` 当场看到的为准。
 
 命令行要用 `--model <provider>/<model>`，**不要**用 `--provider`：
 
 ```sh
 # 对
-omp -p --model opencode-zen-cli/oc-space-bunny-free "你好"
+omp -p --model opencode-zen-cli/oc-big-pickle "你好"
 
 # 错，会报 Unknown provider
 omp --provider opencode-zen-cli
@@ -107,7 +109,7 @@ omp --provider opencode-zen-cli
 命令行直接验证：
 
 ```sh
-omp -p --model opencode-zen-cli/oc-space-bunny-free \
+omp -p --model opencode-zen-cli/oc-big-pickle \
   "用 bash 工具列出当前目录的文件，只回显命令输出"
 ```
 
@@ -197,6 +199,7 @@ omp / pi 都没有扩展设置页，斜杠命令是本扩展唯一的界面。
 | --- | --- |
 | `Unknown provider "opencode-zen-cli"` | 用了 `--provider`。改用 `--model opencode-zen-cli/<id>` |
 | 启动时提示未找到 OpenCode | 没装 CLI，或不在 PATH 上。`opencode -v` 验证 |
+| 启动时提示 OpenCode 版本太旧 | 本扩展只支持 v2 serve 协议（最低 2.4.3）。`npm i -g @opencode/cli` 升级 |
 | 启动时提示启动失败 | 跑 `/opencode2pi-cli doctor`；细节在数据目录的 `opencode.log` |
 | `serve` 60 秒没就绪 | 上游模型目录拉取慢或网络不通；看 `opencode.log`，或设 `OPENCODE_ZEN_CLI_PROXY=0` 直连 |
 | 端口 41980 被占用 | 默认端口会自动退让到系统分配的端口（通知里会显示真实端口）。想固定就设 `OPENCODE_ZEN_CLI_PORT`，此时占用会直接启动失败 |
@@ -237,6 +240,7 @@ omp / pi 都没有扩展设置页，斜杠命令是本扩展唯一的界面。
 
 | 文档 | 内容 |
 | --- | --- |
+| [`docs/AUDIT-OPENCODE-V2.4.3.md`](docs/AUDIT-OPENCODE-V2.4.3.md) | 2026-12-02 对 OpenCode 2.4.3 的协议审计：v1 移除、v2 缺陷修复清单与验证记录 |
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | 架构、模块地图、关键设计决策、宿主 API 实测行为、验证与发布流程 |
 | [`docs/FINDINGS.md`](docs/FINDINGS.md) | 实测结论存档：宿主扩展 API 的真实行为、Windows 进程树停机、协议层易错点 |
 | [`AGENTS.md`](AGENTS.md) | 给接手的 AI：项目地图、验证命令、别踩的坑 |

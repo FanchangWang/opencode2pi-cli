@@ -82,9 +82,10 @@ export function buildHandoff({ native, input = {}, tools = [] }: HandoffInput): 
   return null;
 }
 
-// While a call is still pending, OpenCode reports its arguments through the approval
-// metadata, not through the tool part, whose input is empty until the call runs. The tool
-// part wins when it has them; the metadata only fills what is missing.
+// The tool call itself carries the arguments: `session.tool.called` is published when the
+// provider's tool call arrives, before the call is approved or run, so the permission
+// request sees them in the tool part instead of in its metadata. Metadata only fills gaps
+// for permission kinds that state their own argument hints.
 export function handoffInput(action: { input?: Record<string, unknown> } | null | undefined, permission: unknown): Record<string, unknown> {
   const input: Record<string, unknown> = { ...(action?.input ?? {}) };
   const metadata = permission && typeof permission === 'object' && 'metadata' in permission
@@ -100,13 +101,6 @@ export function handoffInput(action: { input?: Record<string, unknown> } | null 
     if (input[key] === undefined && typeof value === 'string' && value.trim()) input[key] = value;
   }
   return input;
-}
-
-// A rejection must name the tool and the reason: a silent or generic refusal leaves the
-// model guessing, which is what produced repeated native attempts in the first place.
-export function rejectFeedback(native: string, reason: string): string {
-  return `Native tool "${native}" was blocked: ${reason}. Native execution is forbidden; the external client owns execution. `
-    + 'Return the requested external action inside the calls array using StructuredOutput. The external client will execute it and supply results. Do not call any other native tools.';
 }
 
 // A translated action is not trusted: the receiver's schema decides, exactly as it does for the

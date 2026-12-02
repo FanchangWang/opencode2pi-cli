@@ -82,7 +82,10 @@ npm 上的 `@earendil-works/pi-ai` 是更早的构建，没有 `registerCustomAp
 v2 的 agent 注册是异步的（config agent 可能几秒后才出现），所以
 `buddy-bridge` 存在性要轮询（120 × 500ms），不能只读一次。
 
-## 8. v1 与 v2 的差异（移植时踩到的）
+## 8. v1 与 v2 的差异（历史，2026-10 移植时踩到的）
+
+> 2026-12-02 起本扩展**只支持 v2**：v1 的 CLI 已被上游删除，兼容分支也整体移除了。
+> 本节保留作对照，别拿它当"还要支持 v1"的依据；实际的 2.4.3 行为见 §18。
 
 | 项 | v1 | v2 |
 | --- | --- | --- |
@@ -310,3 +313,79 @@ omp 与 pi 两条链路、`oc-space-bunny-free` 与 `oc-mimo-v2.6-flash-free` �
 
 所以 `=1` 是「我确实要一个手动代理」的断言：机器上没有就会起不来。排查时看数据目录的
 `opencode.log`，别把它读成模型下线。
+
+## 18. OpenCode 2.4.3 的 v2 serve：逐端点实测（2026-12-02）
+
+环境：`@opencode/cli` **2.4.3**（原生 exe），win32 x64，隔离数据目录，`Basic opencode:<password>`。
+所有条目都是对着一个真实起来的 `serve` 打的，不是读源码推断出来的。
+
+### 18.1 端点形状
+
+| 端点 | 响应 | 备注 |
+| --- | --- | --- |
+| `GET /api/info` | **未包裹**的 `{version, …}` | 唯一的例外：别按 `data` 取 |
+| `GET /api/agent` | `{location, data}` | 启动后约 0.5s 才填充，早期 `data: []` 连内置 agent 都没有 |
+| `GET /api/model` | `{location, data}` | `cost` / `capabilities.output` / `capabilities.input` 是数组，`capabilities.tools` 是布尔 |
+| `POST /api/session` | `{data:{id}}` | 体：`{agent, model:{id, providerID, variant?}, permissions, title}` |
+| `POST /api/session/:id/prompt` | — | 体：`{text, files?, delivery:'steer'}` |
+| `GET /api/session/:id/message` | `{data:[…]}` | **默认 `order=desc`（最新在前）**、默认 50 条；`order` / `limit` / `type` 都可传，`type` 过滤在分页前生效 |
+| `GET /api/session/:id/permission` | `{location, data}` | 待审批列表 |
+| `POST /api/session/:id/permission/:requestID/reply` | — | 体 `{decision:'once'|'always'|'reject', message?}` |
+| `POST /api/session/:id/interrupt` | `{interrupted:bool}` | **`/abort` 已 404** |
+| `POST /api/experimental/session/:id/wait` | 204 / 阻塞 | 空闲立即 204；回合进行中会一直阻塞（实测 >120s 未返回），不能拿来做超时 |
+| `DELETE /api/session/:id` | — | 清理 |
+
+`Model.Ref.id` 必须等于 `Model.Info.id`（Zen 免费池里 `id === modelID`，如 `big-pickle`）。
+
+### 18.2 回合边界：`idle` 标记是权威
+
+一次真实回合（`order=desc`）是：
+
+```
+idle(succeeded) → assistant(finish=stop) → assistant(finish=tool-calls) → user
+```
+
+- `idle` 的语义是"自上一个 marker 起的所有 step 属于同一回合"，`outcome` 取
+  `succeeded | failed | interrupted`，失败时带 `error:{type,message,status?,response?,retryAfterMs?}`。
+- 只调工具的中间 step，`finish` 也是 **`tool-calls`**——它不是终点，把它当答案会返回空文本。
+- `finish` 取值：`stop | length | tool-calls | content-filter | error | unknown`。
+- 所以判定顺序是：列表顶行是 `idle` → 按 `outcome` 处理；否则取**顶行往下第一条 assistant**
+  且 `finish !== 'tool-calls'` 才当答案。`reverse()+find` 在 desc 排序下会取到最旧的那条。
+
+### 18.3 权限：完整参数只在 tool part 里
+
+- 列表项：`{id, sessionID, action, resources[], save?, metadata?, source?}`；
+  `permission.asked` **事件**里没有 `id`（只有列表才有）。
+- 实测一次 `shell`：`action:'shell'`、`resources:['Where-Object { $_ -ne \'\' }']`（**只是命令前缀**）、
+  `save:['Where-Object *']`、`source:{type:'tool', messageID, id:<callID>}`。
+  完整命令不在 permission 的 `metadata` 里，而在 assistant 的 tool part
+  `{type:'tool', id, name:'shell', executed:false, state:{status:'running', input:{command, workdir}}}`
+  与 `session.tool.called` 事件里——后者在工具调用到达 provider 响应时就发布，**早于审批**。
+  v1 的 `metadata.command` 回退在 v2 里是死代码。
+
+### 18.4 事件
+
+`data: {json}`，帧是 `{id, created, type, data}`；名字带前缀：
+`permission.asked/replied`、`session.tool.called`、`session.tool.input.started`、
+`session.usage.updated`、`session.execution.{started,succeeded,failed,interrupted}`
+（interrupted 带 `reason`，实测 `user`）、`session.text.*`、`session.reasoning.*`、
+`session.retry.scheduled`。
+
+`session.tool.called` 里 `tool` 可能为空——不能拿它覆盖 `session.tool.input.started` 记下的名字。
+
+### 18.5 配置与权限顺序
+
+- 顶层 `permissions` 是**规则数组**，last-match-wins，`*:'ask'` 必须排第一。
+- `agents` 是 Record，字段 `mode/description/system/permissions/hidden/...`。
+- `autoupdate` 已改成 `update:'disable'`；旧字段被**静默丢弃**。
+- `OPENCODE_DISABLE_CLAUDE_CODE` 仍有效；`OPENCODE_DISABLE_EXTERNAL_SKILLS` 在 2.4.3 **已不存在**（死变量）。
+- agent 最终权限顺序（last-match-wins）：`*:allow, skill ask, read *.env ask, …,
+  <config 全局 permissions>, <agent 自身 permissions>, browser deny, skill browser deny`。
+  所以 session 级 `permissions` 排在 agent 规则之后，`*:ask` 仍是最后命中的兜底。
+
+### 18.6 冒烟时会遇到的两个"不是本项目的故障"
+
+| 现象 | 真因 |
+| --- | --- |
+| 所有模型都回 `Free usage limit reached. Connect a provider…` | Zen 免费池的**账号级日额度**用完（2026-12-02 实测），等额度或换付费通道 |
+| pi 打印模式无输出、进程挂着不动 | pi 的启动联网步骤和系统代理打架；`pi … < nul` 或 `--offline` 后正常 |

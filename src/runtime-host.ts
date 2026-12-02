@@ -14,12 +14,13 @@ import { systemProxyEnvironment } from './system-proxy.ts';
 
 const DEFAULT_PORT = 41980;
 
-/** How long the dedicated agent may take to appear in a freshly started v2 server. */
+/** How long the dedicated agent may take to appear in a freshly started server. */
 const AGENT_POLL_ATTEMPTS = 120;
 const AGENT_POLL_GAP_MS = 500;
 
-/** Models trusted to repair another model's malformed envelope, best first. */
-const TRANSLATOR_ORDER = ['oc-big-pickle', 'oc-nemotron-3.5-lightning-free', 'oc-space-bunny-free', 'oc-mimo-v2.6-flash-free'];
+/** Models trusted to repair another model's malformed envelope, best first. Ids the current
+ * catalog no longer carries are simply skipped (`translator` only picks from `usable`). */
+const TRANSLATOR_ORDER = ['oc-big-pickle', 'oc-nemotron-3.5-lightning-free', 'oc-mimo-v2.6-flash-free', 'oc-seaglass-alpha-free'];
 
 export type RuntimePhase = 'starting' | 'ready' | 'error' | 'stopped';
 
@@ -29,7 +30,6 @@ export interface RuntimeState {
   readonly endpoint: string;
   readonly port: number;
   readonly opencodeVersion: string;
-  readonly v2: boolean;
   readonly catalog: readonly CatalogModel[];
   readonly health: HealthStore;
   readonly chatOnly: ReadonlySet<string>;
@@ -59,7 +59,6 @@ let current: RuntimeState = {
   endpoint: '',
   port: 0,
   opencodeVersion: '',
-  v2: false,
   catalog: [],
   health: {},
   chatOnly: new Set(),
@@ -186,16 +185,15 @@ function listen(server: LocalProxyServer, port: number): Promise<number> {
 /**
  * Confirm this runtime serves *our* agent, not a user's build agent.
  *
- * v2 registers config agents asynchronously shortly after startup, so the check
- * polls instead of reading once; v1 answers immediately.
+ * Config agents are registered asynchronously shortly after startup: `/api/agent`
+ * answers `[]` for the first half second even though the builtin agents exist, so
+ * the check polls instead of reading once.
  */
-async function assertDedicatedAgent(backend: Backend, v2: boolean): Promise<void> {
+async function assertDedicatedAgent(backend: Backend): Promise<void> {
+  // A config agent is addressed by its key (`id`) and its display name is that same key by
+  // default; accept either so a future rename of `name` does not read as a missing agent.
   const hasAgent = (agents: unknown) => Array.isArray(agents)
-    && (agents as { name?: string }[]).some(agent => agent.name === 'buddy-bridge');
-  if (!v2) {
-    if (!hasAgent(await backend.request('/agent'))) throw new Error('Dedicated approval-gated agent missing');
-    return;
-  }
+    && (agents as { id?: string; name?: string }[]).some(agent => agent.id === 'buddy-bridge' || agent.name === 'buddy-bridge');
   let agents: unknown = [];
   for (let attempt = 0; attempt < AGENT_POLL_ATTEMPTS; attempt++) {
     try {
@@ -290,7 +288,7 @@ async function boot_(): Promise<void> {
   try {
     update({ message: '正在启动隔离模型服务' });
     backendRuntime = await startBackend(found.file, dataDir, log, proxyEnv);
-    await assertDedicatedAgent(backendRuntime.backend, backendRuntime.v2);
+    await assertDedicatedAgent(backendRuntime.backend);
   } catch (error) {
     log.end();
     throw error;
@@ -338,7 +336,6 @@ async function boot_(): Promise<void> {
       endpoint: `http://127.0.0.1:${bound}/v1`,
       port: bound,
       opencodeVersion: backendRuntime.version,
-      v2: backendRuntime.v2,
       catalog,
     });
   } catch (error) {

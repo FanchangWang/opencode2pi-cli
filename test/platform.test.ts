@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 
 import { dataDirectory, resolveDataDirectory } from '../src/platform.ts';
-import { locateOpencode, runtimeCandidates } from '../src/runtime.ts';
+import { locateOpencode, MIN_VERSION, runtimeCandidates } from '../src/runtime.ts';
 import { parseWindowsProxy } from '../src/system-proxy.ts';
 
 test('platform paths preserve macOS data and locate Windows and Linux data', () => {
@@ -21,9 +21,15 @@ test('runtime discovery resolves only what PATH provides for opencode', () => {
 });
 
 test('the newest install that answers a version probe is used', async () => {
-  const versions: Record<string, string> = { '/usr/local/bin/opencode': '1.18.32', '/home/test/.opencode/bin/opencode': '1.25.7', '/opt/homebrew/bin/opencode': 'not-a-version' };
+  const versions: Record<string, string> = { '/usr/local/bin/opencode': '2.3.9', '/home/test/.opencode/bin/opencode': '2.4.3', '/opt/homebrew/bin/opencode': '2.5.0-beta.1', '/broken/bin/opencode': 'not-a-version' };
   const found = await locateOpencode({ candidates: Object.keys(versions), probe: async file => versions[file]! });
-  expect(found).toEqual({ file: '/home/test/.opencode/bin/opencode', version: '1.25.7' });
+  expect(found).toEqual({ file: '/opt/homebrew/bin/opencode', version: '2.5.0-beta.1' });
+});
+
+test('an OpenCode older than the v2 protocol this bridge speaks is refused by name', async () => {
+  const versions: Record<string, string> = { '/usr/local/bin/opencode': '2.4.0' };
+  await expect(locateOpencode({ candidates: Object.keys(versions), probe: async file => versions[file]! }))
+    .rejects.toThrow(new RegExp(`2\\.4\\.0 太旧.*${MIN_VERSION.replaceAll('.', '\\.')}`));
 });
 
 test('a missing or unusable OpenCode is reported with every candidate tried', async () => {

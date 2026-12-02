@@ -1,48 +1,12 @@
 import { expect, test } from 'bun:test';
 
-import { freeModels, v2FreeModels, type CatalogModel } from '../src/backend.ts';
+import { freeModels, type CatalogModel } from '../src/backend.ts';
 import { publishedContextWindow, toProviderModels } from '../src/provider.ts';
 
-/** One free v1 model entry, overridable per field by the fixture under test. */
-function v1Model(overrides: Record<string, unknown> = {}) {
+/** One model row, matching the array-typed shape `GET /api/model` returns. */
+function model(overrides: Record<string, unknown> = {}) {
   return {
-    name: 'Big Pickle',
-    cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
-    capabilities: { output: { text: true }, input: { image: false }, toolcall: true, reasoning: true },
-    limit: { context: 200000, input: 32000, output: 64000 },
-    variants: { high: { reasoningEffort: 'high' }, low: { reasoningEffort: 'low' } },
-    ...overrides,
-  };
-}
-
-function v1Catalog(models: Record<string, unknown>) {
-  return { all: [{ id: 'opencode', models }] };
-}
-
-test('the v1 free pool drops every model that costs anything or cannot answer with text', () => {
-  const catalog = freeModels(v1Catalog({
-    free: v1Model(),
-    paid: v1Model({ cost: { input: 1, output: 0 } }),
-    cached: v1Model({ cost: { input: 0, output: 0, cache: { read: 1, write: 0 } } }),
-    noText: v1Model({ capabilities: { output: { text: false } } }),
-    deprecated: v1Model({ status: 'deprecated' }),
-  }));
-  expect(catalog.map(m => m.id)).toEqual(['oc-free']);
-});
-
-test('the v1 projection carries prefix, limits, tools, images and reasoning variants', () => {
-  const [model] = freeModels(v1Catalog({ 'big-pickle': v1Model({ capabilities: { output: { text: true }, input: { image: true }, toolcall: true, reasoning: true } }) }));
-  expect(model).toEqual({
-    id: 'oc-big-pickle', name: 'Big Pickle', context: 200000, input: 32000,
-    images: true, output: 64000, toolcall: true, reasoning: true,
-    variants: { high: { reasoningEffort: 'high' }, low: { reasoningEffort: 'low' } },
-  });
-});
-
-/** One v2 model row, matching the array-typed shape `GET /api/model` returns. */
-function v2Model(overrides: Record<string, unknown> = {}) {
-  return {
-    providerID: 'opencode', modelID: 'space-bunny-free', name: 'Space Bunny Free',
+    id: 'space-bunny-free', providerID: 'opencode', modelID: 'space-bunny-free', name: 'Space Bunny Free',
     status: 'active', enabled: true,
     cost: [{ input: 0, output: 0, cache: { read: 0, write: 0 } }],
     capabilities: { output: ['text'], input: ['text'], tools: true },
@@ -52,18 +16,32 @@ function v2Model(overrides: Record<string, unknown> = {}) {
   };
 }
 
-test('the v2 free pool requires provider, status, enabled, a zero cost tier and text output', () => {
-  const catalog = v2FreeModels([
-    v2Model(),
-    v2Model({ providerID: 'openai' }),
-    v2Model({ modelID: 'deprecated', status: 'deprecated' }),
-    v2Model({ modelID: 'disabled', enabled: false }),
-    v2Model({ modelID: 'paid', cost: [{ input: 2, output: 0 }] }),
-    v2Model({ modelID: 'no-text', capabilities: { output: ['image'], tools: true } }),
+test('the free pool requires provider, status, enabled, a zero cost tier and text output', () => {
+  const catalog = freeModels([
+    model(),
+    model({ id: 'other', providerID: 'openai' }),
+    model({ id: 'deprecated', status: 'deprecated' }),
+    model({ id: 'disabled', enabled: false }),
+    model({ id: 'paid', cost: [{ input: 2, output: 0 }] }),
+    model({ id: 'no-text', capabilities: { output: ['image'], tools: true } }),
   ]);
   expect(catalog.map(m => m.id)).toEqual(['oc-space-bunny-free']);
   // v2 states no reasoning capability: it is reported false rather than guessed.
   expect(catalog[0]!.reasoning).toBe(false);
+});
+
+test('the projection carries prefix, limits, tools, images and reasoned variants', () => {
+  const [row] = freeModels([model({ capabilities: { output: ['text'], input: ['text', 'image'], tools: true } })]);
+  expect(row).toEqual({
+    id: 'oc-space-bunny-free', name: 'Space Bunny Free', context: 128000, input: undefined,
+    images: true, output: 8192, toolcall: true, reasoning: false,
+    variants: { high: { reasoningEffort: 'high' } },
+  });
+});
+
+test('a row id wins over modelID, and a row with neither is dropped', () => {
+  const catalog = freeModels([model({ id: 'zen-alias', modelID: 'space-bunny-free' }), model({ id: undefined, modelID: undefined })]);
+  expect(catalog.map(m => m.id)).toEqual(['oc-zen-alias']);
 });
 
 test('the provider projection keeps ids, tools, images and zero cost exactly as the catalog says', () => {

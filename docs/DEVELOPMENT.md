@@ -73,7 +73,7 @@ host.ts <── index.ts / commands.ts / provider.ts   （两个宿主的差异�
 
 ## 5. 模型表投影（`provider.ts`）
 
-`freeModels` / `v2FreeModels` 产出目录条目，`toProviderModels` 逐字段映射：
+`backend.ts` 的 `freeModels` 产出目录条目（只认 v2 `Model.Info`），`toProviderModels` 逐字段映射：
 
 | 字段 | 规则 |
 | --- | --- |
@@ -153,8 +153,18 @@ REGION_BLOCKED → RATE_LIMIT → MODEL_GONE → REQUEST_REJECTED → UPSTREAM �
 
 ## 9. 协议层为什么这么长
 
-`backend.ts` 约 950 行，其中大部分是 v1/v2 双分支和错误恢复。它们看起来啰嗦，但每条都
-对应一次真实故障——逐条清单见 [`FINDINGS.md`](FINDINGS.md) §8、§9。
+`backend.ts` 约 700 行，只有 **v2 serve 协议**这一条通路（v1 分支已整体删除，v1 的 CLI
+在启动期就被 `assertSupported` 拒绝）。剩下的篇幅几乎全是错误恢复与回合判定，每条都
+对应一次真实故障——逐条清单见 [`FINDINGS.md`](FINDINGS.md) §8、§9、§18。
+
+三条最容易被"简化"掉的语义：
+
+- **回合边界以 `idle` 标记为准**，不是"最后一条 assistant 消息"。只调工具的中间 step
+  的 `finish` 也是 `tool-calls`，把它当答案就会把空文本当回复。
+- **消息列表默认 `order=desc`**（最新在前）。任何 `find` 都要按这个顺序读，不要
+  `reverse()` 之后再找。
+- **`handoffMiss` 跟着 attempt 走**，不能跨 attempt 残留：否则下一轮纯文本回复会被
+  "救援"成上一轮的工具调用。
 
 移植原则：**不要重写，只改编排**。协议层的行为差异要么是上游变了（那时应该改并测），
 要么就是 bug。
@@ -181,20 +191,25 @@ omp 侧的三处硬约束：
 
 ```sh
 npm run typecheck && bun test
-omp -p --model opencode-zen-cli/oc-space-bunny-free "Reply with exactly OK"
-omp -p --model opencode-zen-cli/oc-space-bunny-free "用 bash 工具列出当前目录的文件，只回显命令输出"
+omp -p --model opencode-zen-cli/oc-big-pickle "Reply with exactly OK"
+omp -p --model opencode-zen-cli/oc-big-pickle "用 bash 工具列出当前目录的文件，只回显命令输出"
 ```
 
 改的是工作区、还没装进宿主时用 `-e` 直接加载（两个宿主都支持），pi 侧改完必须这样跑一遍——
 它的模型投影键和 omp 不同，只有真跑才说明注册没被 schema 拒：
 
 ```sh
-omp -p --no-session --no-extensions -e ./src/index.ts --model opencode-zen-cli/oc-space-bunny-free "Reply with exactly OK"
-pi  -p --no-session -ne            -e ./src/index.ts --model opencode-zen-cli/oc-space-bunny-free "Reply with exactly OK"
+omp -p --no-session --no-extensions -e ./src/index.ts --model opencode-zen-cli/oc-big-pickle "Reply with exactly OK"
+pi  -p --no-session -ne            -e ./src/index.ts --model opencode-zen-cli/oc-big-pickle "Reply with exactly OK"
 ```
+
+pi 在 Windows 上要 `< nul`（或 `pi --offline`）：它的启动联网步骤与本机系统代理打架时，
+打印模式会静默挂住，看起来像扩展挂了。`--offline` 只关宿主自己的启动联网，不影响本扩展。
 
 冒烟带上 `OPENCODE_ZEN_CLI_PROXY=0`：本机系统代理的出口目前被 Zen 拒，
 免费池会整片回"abusive traffic from this IP"，那是出口的属性（`FINDINGS.md` §17）。
+另一条会挡住冒烟的**不是**本项目的故障：Zen 免费池有账号级日额度，用完后所有模型都回
+`Free usage limit reached`（实测 2026-12-02），此时只能等额度恢复或换付费通道。
 
 改了启停路径还要确认没有残留 `opencode.exe`（见 [`FINDINGS.md`](FINDINGS.md) §4）。
 
@@ -204,7 +219,7 @@ pi  -p --no-session -ne            -e ./src/index.ts --model opencode-zen-cli/oc
 | --- | --- |
 | `atomic` / `platform` / `system-proxy` | 平台差异（Windows 共享冲突、代理地址解析） |
 | `repair` | 完整走一遍「correction → translate → resend」，用假 `request` 驱动 |
-| `provider` | 免费判定（v1/v2 各四种淘汰条件）+ 逐字段投影 |
+| `provider` | 免费判定（v2 的淘汰条件）+ 逐字段投影 |
 | `errors` | 表驱动分类，含 401/403 的本地语义 |
 | `health` | 两次才判死、成功清零、剪枝、汇总顺序 |
 | `lifecycle` | 引用计数、失败不记忆、子代理不触发停机 |

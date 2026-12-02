@@ -72,7 +72,7 @@ test('only a main session shuts the chain down', async () => {
     apiKey: () => 'test-key',
     killOnExit: () => {},
     onProviderRefresh: () => {},
-    state: () => ({ phase: 'ready', message: 'ok', endpoint: 'http://127.0.0.1:41980/v1', port: 41980, opencodeVersion: '2.0.23', v2: true, catalog: [{ id: 'oc-a', name: 'A' }], health: {}, chatOnly: new Set<string>(), filters: { hideRegionBlocked: false, hideFailed: false }, hidden: new Set<string>() }),
+    state: () => ({ phase: 'ready', message: 'ok', endpoint: 'http://127.0.0.1:41980/v1', port: 41980, opencodeVersion: '2.4.3', catalog: [{ id: 'oc-a', name: 'A' }], health: {}, chatOnly: new Set<string>(), filters: { hideRegionBlocked: false, hideFailed: false }, hidden: new Set<string>() }),
   }));
 
   // Loaded after the mock is installed: a static import would evaluate the real
@@ -113,7 +113,7 @@ test('a hidden model is absent from every registration the host sees', async () 
   let refresh: (() => void) | undefined;
   const current = {
     phase: 'ready', message: 'ok', endpoint: 'http://127.0.0.1:41980/v1', port: 41980,
-    opencodeVersion: '2.0.23', v2: true, filters: { hideRegionBlocked: false, hideFailed: false },
+    opencodeVersion: '2.4.3', filters: { hideRegionBlocked: false, hideFailed: false },
     catalog: [{ id: 'oc-a', name: 'A' }, { id: 'oc-b', name: 'B' }], health: {}, chatOnly: new Set<string>(),
     hidden: new Set(['oc-b']),
   };

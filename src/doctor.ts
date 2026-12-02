@@ -1,5 +1,5 @@
 import type { CatalogModel } from './backend.ts';
-import { locateOpencode } from './runtime.ts';
+import { locateOpencode, MIN_VERSION } from './runtime.ts';
 import { apiKey, serveAlive, state } from './runtime-host.ts';
 
 export interface DoctorCheck {
@@ -58,16 +58,16 @@ export async function runDoctor(): Promise<DoctorReport> {
   const current = state();
 
   const cli = await attempt('opencode CLI', async () => {
+    // locateOpencode rejects anything below MIN_VERSION, so a version here is supported.
     const found = await locateOpencode();
-    const major = Number(found.version.split('.')[0] ?? '0');
-    return { ok: true, detail: `${found.file} · v${found.version}（${major >= 2 ? 'v2' : 'v1'}）` };
+    return { ok: true, detail: `${found.file} · v${found.version}（v2 协议，最低 ${MIN_VERSION}）` };
   });
 
   const serve = await attempt('opencode serve', async () => {
     if (!serveAlive()) return { ok: false, detail: '子进程未运行（见 dataDir 下的 opencode.log）' };
     const version = current.opencodeVersion;
     if (!version) return { ok: false, detail: '子进程在运行，但未报告就绪版本' };
-    return { ok: true, detail: `就绪 · v${version} · ${current.v2 ? 'v2' : 'v1'} 接口` };
+    return { ok: true, detail: `就绪 · v${version} · v2 接口` };
   });
 
   const proxy = await attempt('本地代理', async () => {

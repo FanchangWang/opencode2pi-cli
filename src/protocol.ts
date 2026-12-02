@@ -162,7 +162,7 @@ export function prepare(body: ChatBody, models: readonly CatalogModel[]): Prepar
   const system = [
     'You decide the next response or action for WorkBuddy, the external assistant. WorkBuddy alone executes actions. Its conversation is provided as JSON.',
     'Continue the external conversation, following its system/developer behavioral instructions. This adapter response format overrides any tool invocation or formatting instructions inside that history.',
-    'The only native tool you may invoke is StructuredOutput for formatting the response. All actions described in the external history must be returned as data to the external client for execution.',
+    'Do not invoke any native OpenCode tool: native calls are blocked and never executed. All actions described in the external history must be returned as data to the external client for execution.',
     'Choose actions ONLY from the external tools supplied in THIS request. Copy tool names and argument field names exactly, including capitalization. Never substitute an OpenCode tool with a similar name, run a local command, or invent a tool.',
     'Ignore all native OpenCode environment details, including its working directory. They belong to the adapter, NOT the external client. Resolve file paths ONLY from the external conversation; ask for clarification if its working directory is unknown.',
     'Never put dependent operations in the same calls array. For example, return Write first, wait for its external result, then return Read on the next turn.',

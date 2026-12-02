@@ -104,6 +104,16 @@ omp / pi 进程
    别去嗅探版本号，也别在调用方写 `if (是 pi)`；一律走 `host()`。
    代价要说清：pi 上"仅对话"结论写不回模型表，`applyProvider` 会 warn 而不是假装生效。
 
+15. **只有一个协议：v2（`/api/…`）。** v1 的 CLI 已被上游删除，本扩展的 v1 分支也整体删了，
+   `runtime.ts` 的 `MIN_VERSION='2.4.3'` 在启动期就拒绝旧版本。别为了"兼容再宽一点"把
+   版本下限放开——低于 2.4.3 的 serve 缺 `idle` 标记、`interrupt` 与 `order` 语义，
+   放开后坏的是回合判定，报错却会出现在别处（FINDINGS §18）。
+
+16. **回合边界只认 `idle` 标记。** `GET /api/session/:id/message` 默认 `order=desc`
+   （最新在前）；只看 `assistant.finish` 会把"仅调工具"的中间 step（`finish='tool-calls'`）
+   当成答案。判定顺序：顶行是 `idle` → 按 `outcome` 收尾；否则取顶行往下第一条 assistant，
+   且 `finish !== 'tool-calls'`。`reverse()+find` 在 desc 下取到的是最旧那条（FINDINGS §18.2）。
+
 ---
 
 ## 项目地图
@@ -116,7 +126,7 @@ src/
   runtime-host.ts  进程内生命周期：引用计数、状态广播、就绪编排
   runtime.ts       定位 CLI、隔离 env、拉起 serve、就绪轮询、停机
   server.ts        本地 OpenAI 兼容服务（/v1/models、/v1/chat/completions）
-  backend.ts       OpenCode 协议层：v1/v2 分支、信封、审批闸门、修正循环
+  backend.ts       OpenCode 协议层：只有 v2 serve（信封、审批闸门、回合判定、修正循环）
   protocol.ts      请求编解码、信封校验、SSE 输出
   handoff.ts       原生动作 → 外部工具调用的交接表
   repair.ts        畸形信封的二次翻译（correction → translate → resend）
@@ -136,10 +146,13 @@ src/
 test/
   atomic / platform / system-proxy / repair   移植自 bridge
   provider / errors / health / lifecycle       本项目新增
+  backend                                     回合判定（idle 边界、tool-calls 中间步、失败/interrupt 收尾）
   host                                         omp/pi 判别、菜单折叠、日志缓冲
 ```
 
-`backend.ts`（~950 行）是移植量最大的一块，**逐段对应 bridge 的同名文件**。
+`backend.ts`（~700 行）是移植量最大的一块。v1 分支已整体删除（`runtime.ts` 的
+`MIN_VERSION='2.4.3'` + `assertSupported()` 在启动期就拒绝旧 CLI），剩下的每一段都对应
+一次真实故障，改它之前先读 FINDINGS §9、§18。
 
 ---
 
@@ -149,11 +162,11 @@ test/
 
 ```sh
 npm run typecheck                     # tsc --noEmit
-bun test                              # 70 项
-omp -p --model opencode-zen-cli/oc-space-bunny-free "Reply with exactly OK"
+bun test                              # 77 项
+omp -p --model opencode-zen-cli/oc-big-pickle "Reply with exactly OK"
 
 # 工具调用链路（handoff + repair 全程）
-omp -p --model opencode-zen-cli/oc-space-bunny-free \
+omp -p --model opencode-zen-cli/oc-big-pickle \
   "用 bash 工具列出当前目录的文件，只回显命令输出"
 ```
 
@@ -161,12 +174,18 @@ omp -p --model opencode-zen-cli/oc-space-bunny-free \
 `192.168.31.50:7890` 的出口会让免费池全部回"abusive traffic from this IP"，
 那是**出口**的属性，不是项目故障（FINDINGS §17）。
 
+另一个会挡住冒烟的不是故障：Zen 免费池有**账号级日额度**，用完后所有模型都回
+`Free usage limit reached`（FINDINGS §18.6）。此时放过单测、如实说明冒烟做不了，别去改代码。
+
 改的是本地源码、还没装进宿主时，用 `-e` 直接加载当前工作区，两个宿主都支持：
 
 ```sh
-omp -p --no-session --no-extensions -e ./src/index.ts --model opencode-zen-cli/oc-space-bunny-free "Reply with exactly OK"
-pi  -p --no-session -ne            -e ./src/index.ts --model opencode-zen-cli/oc-space-bunny-free "Reply with exactly OK"
+omp -p --no-session --no-extensions -e ./src/index.ts --model opencode-zen-cli/oc-big-pickle "Reply with exactly OK"
+pi  -p --no-session -ne            -e ./src/index.ts --model opencode-zen-cli/oc-big-pickle "Reply with exactly OK"
 ```
+
+pi 在 Windows 上要 `< nul`（或加 `--offline`）：它的启动联网步骤碰上系统代理时会静默挂住，
+看起来像扩展没起来（FINDINGS §18.6）。
 
 pi 侧改了什么（`host.ts`）就必须这样跑一遍：它的模型投影和 omp 不是同一个键
 （FINDINGS §16），只有真跑才说明注册没被 schema 拒。
@@ -218,3 +237,5 @@ v0.3.0（2026-10-11）用 token 首发成功，v0.3.1 起改走 OIDC Trusted Pub
 - ❌ 把 API key 落盘（它只在内存里，随进程消失）
 - ❌ 在 `session_shutdown` 里漏掉 `kind === 'main'` 过滤
 - ❌ 重写 `backend.ts` 的协议分支（先读 FINDINGS.md）
+- ❌ 恢复 v1 兼容分支，或把 `MIN_VERSION` 放回 2.4.3 以下（v1 的 CLI 在上游已不存在）
+- ❌ 用 `POST …/abort`（2.4.3 已 404，只有 `…/interrupt`）

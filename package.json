@@ -1,6 +1,6 @@
 {
   "name": "opencode2pi-cli",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "OpenCode Zen's free models, served through your local OpenCode CLI, as an in-process omp/pi provider extension.",
   "license": "MIT",
   "repository": {
@@ -36,7 +36,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "smoke": "omp -e ./src/index.ts -p --model opencode-zen-cli/oc-space-bunny-free \"Reply with exactly OK\"",
+    "smoke": "omp -e ./src/index.ts -p --model opencode-zen-cli/oc-big-pickle \"Reply with exactly OK\"",
     "registry": "npm --registry=https://registry.npmjs.org/",
     "whoami": "npm --registry=https://registry.npmjs.org/ whoami",
     "dry-run": "npm --registry=https://registry.npmjs.org/ pack --dry-run",

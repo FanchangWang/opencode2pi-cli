@@ -6,11 +6,26 @@ import net from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { Backend, nativePermissions, v2NativePermissions, v2Ruleset } from './backend.ts';
+import { Backend, nativePermissions, ruleset } from './backend.ts';
 
 const exec = promisify(execFile);
 
-// Accept `2.0.22`, `v2.0.22` and `opencode v2.0.22` — whatever the CLI prints.
+/**
+ * The oldest OpenCode this bridge speaks to.
+ *
+ * It is not a style preference: 2.4 is where `session.interrupt` replaces the removed
+ * `abort` endpoint, where the durable `idle` message marks a turn boundary, and where the
+ * model/agent/permission schema below is the one that is served. An older v2 answers some
+ * of these with 404, which would surface as a broken model instead of a version problem.
+ */
+export const MIN_VERSION = '2.4.3';
+
+export function assertSupported(version: string): void {
+  if (compareVersions(version, MIN_VERSION) < 0)
+    throw new Error(`OpenCode ${version} 太旧：本扩展只支持 ${MIN_VERSION} 及以上的 v2 协议（session.interrupt、idle 回合标记、/api/model）。升级：npm i -g @opencode/cli`);
+}
+
+// Accept `2.4.3`, `v2.4.3` and `opencode v2.4.3` — whatever the CLI prints.
 export function parseVersion(output: string | undefined | null): string | null {
   const m = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)/.exec(output ?? '');
   return m?.[1] ?? null;
@@ -61,27 +76,26 @@ export async function locateOpencode(options: LocateOptions = {}): Promise<Locat
   found.sort((a, b) => compareVersions(b.version, a.version));
   if (!found.length)
     throw new Error(`未找到可用的 OpenCode。请先安装 OpenCode 并确认 \`opencode -v\` 能输出版本号。已尝试：\n${(rejected.length ? rejected : candidates).map(r => `  - ${r}`).join('\n')}`);
-  return found[0]!;
+  const located = found[0]!;
+  assertSupported(located.version);
+  return located;
 }
 
+// One config document, for the only protocol this bridge speaks.
+//
+// `permissions` is an ordered rule list and the catch-all `ask` comes first because the
+// last matching rule wins. `update: 'disable'` is the v2 field (`autoupdate` belonged to
+// v1 and would be dropped silently); the environment flag is set as well, because it is
+// the one the updater reads before any config is loaded.
 export const isolatedConfig = {
-  permission: nativePermissions, autoupdate: false, share: 'disabled',
-  agent: { 'buddy-chat': { mode: 'primary', description: 'Text-only external conversation', prompt: 'Reply in plain text to the external conversation. No tool use or local actions. Never claim to have executed an action.', permission: nativePermissions }, 'buddy-bridge': { mode: 'primary', description: 'External client inference only',
-    prompt: 'You are the reasoning component of an external assistant. Never invoke native OpenCode tools. Describe external tool calls only in the requested JSON response. The external client owns execution and supplies tool results on the next request.',
-    permission: nativePermissions } },
-};
-
-// OpenCode v2 replaced the v1 agent `prompt`/`permission` map with `system`/`permissions`
-// rules, and the global `permission` map with a top-level `permissions` rule list.
-export const v2IsolatedConfig = {
-  permissions: v2Ruleset(v2NativePermissions), share: 'disabled',
+  permissions: ruleset(nativePermissions), update: 'disable', share: 'disabled',
   agents: {
     'buddy-chat': { mode: 'primary', description: 'Text-only external conversation',
       system: 'Reply in plain text to the external conversation. No tool use or local actions. Never claim to have executed an action.',
-      permissions: v2Ruleset(v2NativePermissions) },
+      permissions: ruleset(nativePermissions) },
     'buddy-bridge': { mode: 'primary', description: 'External client inference only',
       system: 'You are the reasoning component of an external assistant. Never invoke native OpenCode tools. Describe external tool calls only in the requested JSON response. The external client owns execution and supplies tool results on the next request.',
-      permissions: v2Ruleset(v2NativePermissions) },
+      permissions: ruleset(nativePermissions) },
   },
 };
 
@@ -90,7 +104,6 @@ export interface BackendRuntime {
   stop: () => Promise<void>;
   child: ChildProcess;
   version: string;
-  v2: boolean;
 }
 
 /** The environment variables a child process inherits: normal OS/network settings only. */
@@ -122,7 +135,8 @@ export function killTree(child: ChildProcess): void {
 
 export async function startBackend(binary: string, dataDir: string, logStream: WriteStream, proxyEnv: Record<string, string> = {}): Promise<BackendRuntime> {
   const actualVersion = parseVersion((await exec(`"${binary}" --version`, { timeout: 15000, windowsHide: true, shell: true })).stdout.trim());
-  const v2 = Number(actualVersion?.split('.')[0] ?? '0') >= 2;
+  if (!actualVersion) throw new Error('无法识别 OpenCode 版本，请确认 `opencode -v` 能输出版本号');
+  assertSupported(actualVersion);
   const root = path.join(dataDir, 'opencode');
   for (const d of ['config', 'data', 'cache', 'state', 'project']) await fs.mkdir(path.join(root, d), { recursive: true, mode: 0o700 });
   // Preserve only normal OS/network settings, never other providers' keys or OpenCode auth overrides.
@@ -133,27 +147,21 @@ export async function startBackend(binary: string, dataDir: string, logStream: W
   const password = randomBytes(24).toString('hex');
   Object.assign(env, { OPENCODE_SERVER_PASSWORD: password, OPENCODE_SERVER_USERNAME: 'opencode',
     OPENCODE_DISABLE_AUTOUPDATE: 'true', OPENCODE_DISABLE_PROJECT_CONFIG: 'true',
-    OPENCODE_DISABLE_CLAUDE_CODE: 'true', OPENCODE_DISABLE_EXTERNAL_SKILLS: 'true',
-    OPENCODE_CONFIG_CONTENT: JSON.stringify(v2 ? v2IsolatedConfig : isolatedConfig) });
-  // v1 keeps a stale embedded model catalog and needs a forced refresh before the long-lived
-  // server starts. v2 fetches the model catalog itself at startup (unless disabled), so the
-  // refresh command — which v2 does not recognize — is skipped entirely.
-  if (!v2) {
-    await exec(`"${binary}" models opencode --refresh --pure`, { cwd: path.join(root, 'project'), env, windowsHide: true, timeout: 45000, maxBuffer: 2 * 1024 * 1024, shell: true });
-  }
+    OPENCODE_DISABLE_CLAUDE_CODE: 'true',
+    OPENCODE_CONFIG_CONTENT: JSON.stringify(isolatedConfig) });
   const port = await new Promise<number>((resolve, reject) => {
     const s = net.createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const n = (s.address() as net.AddressInfo).port; s.close(() => resolve(n)); });
   });
-  // v2 dropped the v1 `--pure` serve flag; isolation is carried entirely by the XDG and
-  // config-content environment above. A single command string avoids Node's DEP0190 warning;
-  // every token is a fixed literal, so there is nothing user-controlled to inject.
-  const serveArgs = v2 ? ['serve', '--hostname', '127.0.0.1', '--port', String(port)] : ['serve', '--pure', '--hostname', '127.0.0.1', '--port', String(port)];
+  // Isolation is carried entirely by the XDG and config-content environment above; `--pure`
+  // belonged to the v1 CLI and is not a v2 flag. A single command string avoids Node's
+  // DEP0190 warning; every token is a fixed literal, so there is nothing user-controlled.
+  const serveArgs = ['serve', '--hostname', '127.0.0.1', '--port', String(port)];
   const child = spawn(`"${binary}" ${serveArgs.join(' ')}`, { cwd: path.join(root, 'project'), env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], shell: true });
   child.stdout?.pipe(logStream, { end: false });
   child.stderr?.pipe(logStream, { end: false });
   let failure: Error | undefined;
   child.on('error', e => { failure = e; });
-  const backend = new Backend(`http://127.0.0.1:${port}`, password, undefined, message => logStream.write(`${new Date().toISOString()} ${message}\n`), v2);
+  const backend = new Backend(`http://127.0.0.1:${port}`, password, undefined, message => logStream.write(`${new Date().toISOString()} ${message}\n`));
   const stop = async (): Promise<void> => {
     backend.stopEvents();
     if (child.exitCode !== null || child.signalCode !== null) return;
@@ -173,16 +181,13 @@ export async function startBackend(binary: string, dataDir: string, logStream: W
     for (let i = 0; i < 120; i++) {
       if (failure || child.exitCode !== null) throw failure || new Error(`OpenCode exited: ${child.exitCode}`);
       try {
-        // v2 readiness is conveyed by the HTTP status of GET /api/info (there is no v1
-        // `healthy` field); v1 keeps its health endpoint.
-        const health = v2
-          ? await backend.request('/api/info', 'GET', undefined, undefined, 1000)
-          : await backend.request('/global/health', 'GET', undefined, undefined, 1000);
-        const record = (health && typeof health === 'object' ? health : {}) as { version?: string; healthy?: boolean };
-        const version = v2 ? record.version : record.healthy ? record.version : undefined;
-        if (version) {
-          if (parseVersion(version) !== actualVersion) throw new Error('Unexpected OpenCode server version');
-          return { backend, stop, child, version, v2 };
+        // Readiness is the HTTP status of GET /api/info: a 200 already means the server
+        // serves the API, and its body carries the version to compare with the CLI's.
+        const info = await backend.request('/api/info', 'GET', undefined, undefined, 1000);
+        const record = (info && typeof info === 'object' ? info : {}) as { version?: string };
+        if (record.version) {
+          if (parseVersion(record.version) !== actualVersion) throw new Error('Unexpected OpenCode server version');
+          return { backend, stop, child, version: record.version };
         }
       } catch (e) { if ((e as Error).message === 'Unexpected OpenCode server version') throw e; }
       await new Promise<void>(r => setTimeout(r, 500));

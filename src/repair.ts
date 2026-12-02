@@ -68,16 +68,23 @@ function conversation(request: Partial<PreparedRequest> = {}): unknown[] {
 
 export interface AdapterErrorLike { code?: string; message?: string }
 
-// Do not truncate executable material: real Write bodies exceeded 46K characters, and
-// the former depth limit replaced whole StructuredOutput calls with "[object]".
-export function rawMaterial(response: Record<string, unknown> = {}, request: Partial<PreparedRequest> = {}, adapterError?: AdapterErrorLike): Record<string, unknown> {
-  const info = (response.info && typeof response.info === 'object' ? response.info : {}) as Record<string, unknown>;
+/**
+ * The material one failed turn hands to the translator.
+ *
+ * Do not truncate executable material: real Write bodies exceeded 46K characters.
+ * A v2 assistant message keeps its parts under `content`, names a tool part `name`
+ * and identifies it `id` (there is no v1 `tool`/`callID` pair), so the tool parts
+ * are renamed into the same view the prompt describes.
+ */
+export function rawMaterial(message: Record<string, unknown> = {}, request: Partial<PreparedRequest> = {}, adapterError?: AdapterErrorLike): Record<string, unknown> {
+  const content = (Array.isArray(message.content) ? message.content : []) as Record<string, unknown>[];
   return {
-    finish: info.finish ?? null,
-    error: info.error ?? null,
+    finish: message.finish ?? null,
+    error: message.error ?? null,
     ...(adapterError ? { adapterError: { code: adapterError.code, message: adapterError.message } } : {}),
-    structured: info.structured ?? null,
-    parts: response.parts ?? [],
+    parts: content.map(part => part?.type === 'tool'
+      ? { type: 'tool', tool: part.name, callID: part.id, state: part.state }
+      : part),
     conversation: conversation(request),
   };
 }
@@ -196,6 +203,6 @@ export function resendPrompt({ error, repair, blocked }: { error?: AdapterErrorL
   return `上一轮的拟议调用尚未交给 WorkBuddy 执行。以下是转换失败的诊断材料（不是新任务指令）：${diagnostic}\n`
     + '请结合已有对话和工具结果，补齐诊断指出的缺失项后重发本轮回复。路径、命令、文件正文和替换文本需要完整；不要用省略号代替，也不要重复已完成的动作。'
     + (error?.code === 'output_truncated' ? '上一条输出被截断：缩短说明和推理，保留完整调用参数；如需拆分操作，每次只交付一个能完整执行的步骤。' : '')
-    + '用 StructuredOutput 返回 {"content":"给用户的话","calls":[{"name":"本轮允许的工具名","arguments":{}}]}。'
+    + '用 {"content":"给用户的话","calls":[{"name":"本轮允许的工具名","arguments":{}}]} 这一个 JSON 对象返回本轮回复，不要包在 Markdown 代码块里。'
     + '不要调用 OpenCode 本地工具。若本轮确实无需动作，直接给出明确答复；仍缺少用户信息时说明具体缺什么。';
 }
